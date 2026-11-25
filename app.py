@@ -296,13 +296,6 @@ def kryteria_liczby_jednostek(_zloze, nazwa_pliku, m, max_k=10):
     return _zloze.diagnostyka_liczby_jednostek(max_k=max_k, m=m)
 
 
-@st.cache_data(show_spinner=False)
-def walidacja_hu(_zloze, nazwa_pliku, liczba_hu, m, powtorzenia=20, wersja=2):
-    # 'wersja' należy do klucza pamięci podręcznej: po zmianie zawartości wyniku
-    # walidacji zwiększenie numeru unieważnia stare, niepełne wyniki.
-    return _zloze.walidacja_krzyzowa(liczba_hu=liczba_hu, m=m, powtorzenia=powtorzenia)
-
-
 def przygotuj_zloze(zloze, cfg):
     """Ustawia pole przepuszczalności zgodnie z konfiguracją (z korektą HU albo bez)."""
     if cfg.uzyj_hu:
@@ -523,11 +516,11 @@ m4.metric("Błąd bilansu masy", f"{abs(bilans['blad_wzgledny']):.1e}",
                "ciśnień. Wartości rzędu 1e-6 i mniejsze świadczą o poprawnym rozwiązaniu.")
 
 # Nawigacja po wynikach. Zwykłe zakładki (st.tabs) po każdym kliknięciu
-# przycisku, np. "Wykonaj walidację krzyżową", wracały do pierwszej karty.
+# przycisku, np. "Zapisz krzywą do porównania", wracały do pierwszej karty.
 # Wybór zapamiętany w stanie sesji zostaje na miejscu, a przy okazji rysowana
 # jest tylko otwarta część wyników, co przyspiesza każde odświeżenie strony.
 ZAKLADKI = ["Jednostki hydrauliczne", "Pole ciśnień", "Produkcja",
-            "Bilans materiałowy", "Walidacja HU", "Eksport"]
+            "Bilans materiałowy", "Eksport"]
 zakladka = st.radio("Widok wyników", ZAKLADKI, horizontal=True, key="zakladka",
                     label_visibility="collapsed")
 st.markdown("---")
@@ -753,104 +746,6 @@ if zakladka == ZAKLADKI[2]:
         st.session_state.wersja_scenariuszy = st.session_state.get('wersja_scenariuszy', 0) + 1
         st.rerun()
 
-if zakladka == ZAKLADKI[3]:
-    st.markdown("Wykres p/Z względem produkcji skumulowanej. Dla złoża zamkniętego "
-                "o napędzie ekspansyjnym zależność ta jest prostoliniowa, a jej "
-                "przecięcie z osią odciętych wskazuje zasoby pierwotne. Odchylenie od "
-                "prostej świadczyłoby o błędzie w bilansie masy modelu.")
-    pokaz_rysunek(('pz', wid), rysuj_pz, "Wykres p/Z")
-    igip_z_wykresu = -wspolczynniki[1] / wspolczynniki[0] * 1e6
-    kol1, kol2 = st.columns(2)
-    kol1.metric("Zasoby z ekstrapolacji p/Z", f"{igip_z_wykresu / 1e6:.1f} mln m³")
-    kol2.metric("Różnica względem IGIP objętościowego",
-                f"{abs(igip_z_wykresu - bilans['igip']) / bilans['igip'] * 100:.2f} %")
-
-if zakladka == ZAKLADKI[4]:
-    st.markdown("""
-Test sprawdza, czy podział na jednostki hydrauliczne poprawia przewidywanie
-przepuszczalności w komórkach bez danych rdzeniowych. Korelacje dopasowywane są
-wyłącznie na próbce treningowej, a ocena prowadzona na pozostałych komórkach.
-Jednostka komórki testowej przewidywana jest z porowatości i położenia, nigdy
-z jej własnej przepuszczalności - w przeciwnym razie wynik byłby obarczony
-przeciekiem informacji, bo FZI jest funkcją k.
-""")
-    klucz_walidacji = (plik.name, cfg_w.liczba_hu, cfg_w.wykladnik_m)
-    if st.button("Wykonaj walidację krzyżową"):
-        with st.spinner("Liczenie..."):
-            st.session_state.walidacja = {
-                'klucz': klucz_walidacji,
-                'wynik': walidacja_hu(zloze, plik.name, cfg_w.liczba_hu, cfg_w.wykladnik_m)}
-    # Wynik zostaje w sesji, więc nie znika przy kolejnych odświeżeniach strony;
-    # pokazywany jest tylko wtedy, gdy dotyczy bieżącego pliku i liczby jednostek.
-    zapis_walidacji = st.session_state.get('walidacja')
-    if zapis_walidacji is not None and zapis_walidacji['klucz'] == klucz_walidacji:
-        w = zapis_walidacji['wynik']
-        kol1, kol2, kol3 = st.columns(3)
-        kol1.metric("RMSE (dla log k) - model globalny",
-                    f"{liczba_pl(w['rmse_globalna'])} ± {liczba_pl(w['rmse_globalna_odch'])}",
-                    help="Średnia z losowań ± odchylenie standardowe.")
-        kol2.metric("RMSE (dla log k) - model HU",
-                    f"{liczba_pl(w['rmse_hu'])} ± {liczba_pl(w['rmse_hu_odch'])}",
-                    help="Średnia z losowań ± odchylenie standardowe.")
-        kol3.metric("Poprawa dzięki HU", f"{liczba_pl(w['poprawa_proc'], '+.1f')} %",
-                    help="Względne zmniejszenie błędu RMSE (dla log k) modelu HU względem "
-                         "modelu globalnego: (RMSE glob. − RMSE HU) / RMSE glob. × 100 %.")
-        st.caption(f"Trafność klasyfikacji jednostek: "
-                   f"{liczba_pl(w['trafnosc_klasyfikacji'] * 100, '.1f')} %. "
-                   f"Próbka treningowa: {w['n_treningowych']} komórek, "
-                   f"{w['powtorzenia']} powtórzeń losowania.")
-        with st.expander("Jak liczona jest poprawa?"):
-            r_g, r_h = w['rmse_globalna'], w['rmse_hu']
-            st.markdown(f"""
-1. Komórki złoża dzielone są losowo na próbkę treningową (udające rdzenie,
-   {w['n_treningowych']} komórek) i testową (pozostałe komórki).
-2. Na próbce treningowej dopasowywane są dwa modele: **globalny** - jedna zależność
-   *k*(*φ*) dla całego złoża - oraz **HU** - osobna zależność w każdej jednostce.
-   Jednostkę komórki testowej przewiduje klasyfikator k-NN z porowatości i położenia.
-3. Dla komórek testowych liczony jest błąd średniokwadratowy w skali logarytmicznej:
-   RMSE = √( średnia z (log₁₀ *k*<sub>estymowane</sub> − log₁₀ *k*<sub>zmierzone</sub>)² ).
-4. Losowanie powtarzane jest {w['powtorzenia']} razy, a wyniki uśredniane.
-5. Poprawa = (RMSE<sub>glob.</sub> − RMSE<sub>HU</sub>) / RMSE<sub>glob.</sub> × 100 % =
-   ({liczba_pl(r_g, '.3f')} − {liczba_pl(r_h, '.3f')}) / {liczba_pl(r_g, '.3f')} × 100 % =
-   **{liczba_pl(w['poprawa_proc'], '+.1f')} %**.
-
-**Interpretacja.** RMSE liczone jest na logarytmach, więc 10<sup>RMSE</sup> to typowy
-mnożnik błędu estymacji przepuszczalności: model globalny myli się średnio
-{liczba_pl(10 ** r_g, '.1f')}-krotnie, a model HU {liczba_pl(10 ** r_h, '.1f')}-krotnie.
-Wartość dodatnia oznacza, że podział na jednostki hydrauliczne poprawia estymację,
-ujemna - że ją pogarsza.
-""", unsafe_allow_html=True)
-        if 'przyklad' in w:
-            klucz_rys = ('walidacja', plik.name, cfg_w.liczba_hu)
-            kol_a, kol_b = st.columns(2)
-            with kol_a:
-                pokaz_rysunek(klucz_rys + ('a',), lambda: ModelStatycznyZloza.
-                              generuj_wykres_rozrzutu_walidacji(w, 'globalny'),
-                              "Walidacja - model globalny", przycinaj=False)
-            with kol_b:
-                pokaz_rysunek(klucz_rys + ('b',), lambda: ModelStatycznyZloza.
-                              generuj_wykres_rozrzutu_walidacji(w, 'hu'),
-                              "Walidacja - model HU", przycinaj=False)
-            st.caption("(a), (b): przepuszczalność estymowana względem zmierzonej. Każdy "
-                       "punkt to komórka testowa, dla której przepuszczalność oszacowano bez "
-                       "znajomości jej wartości zmierzonej; linia ciągła to linia zgodności "
-                       "1:1, a linie przerywane wyznaczają pas błędu jednego rzędu wielkości "
-                       "(estymacja dziesięciokrotnie zawyżona lub zaniżona). Kolory w (b) "
-                       "oznaczają przypisane jednostki hydrauliczne.")
-            st.markdown("---")
-            pokaz_rysunek(klucz_rys + ('c',), lambda: ModelStatycznyZloza.
-                          generuj_wykres_bledu_walidacji(w),
-                          "Walidacja - rozkład błędu", max_szerokosc=820)
-            st.caption("(c): błąd średniokwadratowy w kolejnych losowaniach próbki "
-                       "rdzeniowej. Każdy punkt to jedno losowanie, pudełko obejmuje środkowe "
-                       "50 % wyników, czerwona kreska to mediana. Niższe wartości oznaczają "
-                       "lepszą estymację, a rozdzielone pudełka - przewagę niezależną od "
-                       "losowania.")
-        if w['poprawa_proc'] <= 0:
-            st.info("W tym złożu podział na jednostki nie poprawia predykcji. Jest to wynik "
-                    "oczekiwany, gdy wszystkie komórki opisuje jedna zależność *k*(*φ*): dzielenie "
-                    "jej na kilka korelacji dopasowuje się wtedy do szumu.")
-
     st.markdown("---")
     st.markdown("**Dopasowanie do historii produkcji**")
     plik_hist = st.file_uploader("CSV z kolumnami 'czas' i 'wydatek'", type=['csv'], key="hist")
@@ -886,7 +781,19 @@ ujemna - że ją pogarsza.
         else:
             st.error("Plik musi zawierać kolumny 'czas' oraz 'wydatek'.")
 
-if zakladka == ZAKLADKI[5]:
+if zakladka == ZAKLADKI[3]:
+    st.markdown("Wykres p/Z względem produkcji skumulowanej. Dla złoża zamkniętego "
+                "o napędzie ekspansyjnym zależność ta jest prostoliniowa, a jej "
+                "przecięcie z osią odciętych wskazuje zasoby pierwotne. Odchylenie od "
+                "prostej świadczyłoby o błędzie w bilansie masy modelu.")
+    pokaz_rysunek(('pz', wid), rysuj_pz, "Wykres p/Z")
+    igip_z_wykresu = -wspolczynniki[1] / wspolczynniki[0] * 1e6
+    kol1, kol2 = st.columns(2)
+    kol1.metric("Zasoby z ekstrapolacji p/Z", f"{igip_z_wykresu / 1e6:.1f} mln m³")
+    kol2.metric("Różnica względem IGIP objętościowego",
+                f"{abs(igip_z_wykresu - bilans['igip']) / bilans['igip'] * 100:.2f} %")
+
+if zakladka == ZAKLADKI[4]:
     st.markdown("Pliki do załączników pracy i do dalszej analizy.")
     kol1, kol2, kol3 = st.columns(3)
     kol1.download_button("Model statyczny (CSV)", zloze.do_ramki().to_csv(index=False).encode('utf-8'),

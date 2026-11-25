@@ -514,17 +514,12 @@ class ModelStatycznyZloza:
         return self.k_mD
 
     def diagnostyka_wykladnika_m(self, liczba_hu=4, m_min=1.0, m_max=3.0, krok=0.05,
-                                 licz_blad_predykcji=False, powtorzenia=5, random_state=42):
+                                 random_state=42):
         """
         Przegląda wartości wykładnika m i ocenia każdą z nich wskaźnikiem
         sylwetki podziału log10(FZI_m): im wyższy, tym wyraźniej rozdzielone
         jednostki hydrauliczne. Maksimum wskazuje m najlepiej dopasowane do
         struktury danych.
-
-        Opcjonalnie (licz_blad_predykcji = True) liczony jest też błąd predykcji
-        przepuszczalności z walidacji krzyżowej. Na siatce 30x30 miara ta okazała
-        się jednak zbyt płaska i zaszumiona, żeby wskazać m, dlatego służy
-        wyłącznie do kontroli, a nie do wyboru wartości.
 
         SKUTECZNOŚĆ METODY, zbadana na danych syntetycznych o znanym m
         (cztery jednostki, siatka 30x30, cztery realizacje dla każdej wartości):
@@ -549,8 +544,8 @@ class ModelStatycznyZloza:
         efektywnym, przy którym podział na jednostki jest najwyraźniejszy.
         W pracy należy ją tak właśnie nazywać.
 
-        Zwraca ramkę danych z kolumnami m, sylwetka oraz, opcjonalnie,
-        rmse_hu i rmse_globalna. Metoda nie zmienia stanu obiektu.
+        Zwraca ramkę danych z kolumnami m i sylwetka. Metoda nie zmienia
+        stanu obiektu.
         """
         self._sprawdz_dane()
         if liczba_hu < 2:
@@ -565,16 +560,7 @@ class ModelStatycznyZloza:
                 x = self._cechy_do_klastrowania(m)
                 etykiety = KMeans(n_clusters=int(liczba_hu), n_init=10,
                                   random_state=random_state).fit_predict(x)
-                wiersz = {'m': m, 'sylwetka': float(silhouette_score(x, etykiety))}
-                if licz_blad_predykcji:
-                    try:
-                        w = self.walidacja_krzyzowa(liczba_hu=liczba_hu, m=m,
-                                                    powtorzenia=powtorzenia,
-                                                    random_state=random_state)
-                        wiersz.update(rmse_hu=w['rmse_hu'], rmse_globalna=w['rmse_globalna'])
-                    except Exception:
-                        wiersz.update(rmse_hu=np.nan, rmse_globalna=np.nan)
-                wiersze.append(wiersz)
+                wiersze.append({'m': m, 'sylwetka': float(silhouette_score(x, etykiety))})
         finally:
             (self.hu_grid, self.modele_regresji, self.k_mD, self.m,
              self.liczba_hu, self.rqi, self.phi_z, self.fzi) = stan
@@ -654,196 +640,6 @@ class ModelStatycznyZloza:
 
         return {'m_sugerowane': m_sug, 'm_klasyczne': 1.0, 'zysk_proc': zysk,
                 'werdykt': werdykt, 'zalecenie': zalecenie}
-
-    def walidacja_krzyzowa(self, liczba_hu=4, m=1.0, udzial_treningowy=0.2,
-                           powtorzenia=20, uzyj_wspolrzednych=True, random_state=42):
-        """
-        Ocena zdolności predykcyjnej korelacji k(phi) w sytuacji odpowiadającej
-        praktyce: przepuszczalność znana tylko w części komórek (rdzenie),
-        porowatość znana wszędzie (karotaż).
-
-        Porównywane są dwa podejścia, oba dopasowane WYŁĄCZNIE na próbce
-        treningowej i oceniane na pozostałych komórkach:
-          * jedna globalna korelacja k(phi),
-          * korelacje osobne dla każdej jednostki hydraulicznej.
-
-        Kluczowy warunek uczciwości testu: jednostka hydrauliczna komórki
-        testowej NIE może być wyznaczona z jej własnej przepuszczalności,
-        bo FZI jest funkcją k - takie przypisanie przenosiłoby szukaną
-        odpowiedź do danych wejściowych. Dlatego HU komórek testowych jest
-        przewidywana klasyfikatorem (k najbliższych sąsiadów) z wielkości
-        znanych poza rdzeniem: porowatości i opcjonalnie położenia, które
-        odpowiada informacji z modelu geologicznego lub sejsmiki.
-
-        Zwraca RMSE log10(k) obu podejść. Metoda nie zmienia stanu obiektu.
-        """
-        from sklearn.neighbors import KNeighborsClassifier
-
-        self._sprawdz_dane()
-        phi = self.phi.ravel()
-        k = self.k_mD_surowe.ravel()
-        log_k = np.log10(k)
-        _, _, fzi = oblicz_fzi(phi, k, m)
-        log_fzi = np.log10(np.maximum(fzi, 1e-8)).reshape(-1, 1)
-
-        # Predyktory dostępne poza rdzeniem (bez udziału k)
-        cechy = [(phi - phi.mean()) / phi.std()]
-        if uzyj_wspolrzednych:
-            ii, jj = np.indices((self.nx, self.ny))
-            cechy += [(ii.ravel() - ii.mean()) / ii.std(), (jj.ravel() - jj.mean()) / jj.std()]
-        X = np.column_stack(cechy)
-
-        n = len(phi)
-        n_tren = max(5 * int(liczba_hu), int(round(udzial_treningowy * n)))
-        if n_tren >= n:
-            raise ValueError("Zbyt mała próbka, żeby wydzielić zbiór testowy.")
-
-        rng = np.random.default_rng(random_state)
-        bledy_hu, bledy_glob, trafnosci = [], [], []
-        przyklad = None                  # predykcje z pierwszego losowania - do wykresu
-
-        for nr in range(int(powtorzenia)):
-            idx = rng.permutation(n)
-            tren, test = idx[:n_tren], idx[n_tren:]
-
-            model_g = _dopasuj_w_skali_log(phi[tren], k[tren])
-            bledy_glob.append(np.sqrt(np.mean((np.log10(przewidz_k(model_g, phi[test])) - log_k[test])**2)))
-
-            # Jednostki wyznaczane z rdzeni, następnie rozciągane na złoże klasyfikatorem
-            km = KMeans(n_clusters=int(liczba_hu), n_init=10, random_state=random_state)
-            etykiety_tren = km.fit_predict(log_fzi[tren])
-            klasyfikator = KNeighborsClassifier(n_neighbors=min(5, n_tren)).fit(X[tren], etykiety_tren)
-            etykiety_test = klasyfikator.predict(X[test])
-
-            # Trafność klasyfikacji mierzona względem przypisania z prawdziwego FZI
-            etykiety_prawdziwe = km.predict(log_fzi[test])
-            trafnosci.append(float(np.mean(etykiety_test == etykiety_prawdziwe)))
-
-            pred = np.empty(len(test))
-            for c in range(int(liczba_hu)):
-                m_tren, m_test = etykiety_tren == c, etykiety_test == c
-                if not m_test.any():
-                    continue
-                model_c = (_dopasuj_w_skali_log(phi[tren][m_tren], k[tren][m_tren])
-                           if m_tren.sum() >= 3 else model_g)
-                pred[m_test] = przewidz_k(model_c, phi[test][m_test])
-            bledy_hu.append(np.sqrt(np.mean((np.log10(np.maximum(pred, K_MIN)) - log_k[test])**2)))
-            if nr == 0:
-                # numeracja jak w całej aplikacji: HU 1 = najniższe FZI
-                ranga = np.argsort(np.argsort(km.cluster_centers_.ravel())) + 1
-                przyklad = {'k_rzeczywiste': k[test],
-                            'k_globalna': przewidz_k(model_g, phi[test]),
-                            'k_hu': np.maximum(pred, K_MIN),
-                            'hu': ranga[etykiety_test]}
-
-        return {
-            'rmse_hu': float(np.mean(bledy_hu)),
-            'rmse_hu_odch': float(np.std(bledy_hu)),
-            'rmse_globalna': float(np.mean(bledy_glob)),
-            'rmse_globalna_odch': float(np.std(bledy_glob)),
-            'poprawa_proc': float((np.mean(bledy_glob) - np.mean(bledy_hu)) / np.mean(bledy_glob) * 100.0),
-            'trafnosc_klasyfikacji': float(np.mean(trafnosci)),
-            'n_treningowych': int(n_tren),
-            'powtorzenia': int(powtorzenia),
-            'rmse_hu_lista': [float(b) for b in bledy_hu],
-            'rmse_globalna_lista': [float(b) for b in bledy_glob],
-            'przyklad': przyklad,
-        }
-
-    @staticmethod
-    def _rysuj_rozrzut_walidacji(ax, wynik, wariant):
-        """Przepuszczalność estymowana względem zmierzonej w komórkach testowych."""
-        przyklad = wynik['przyklad']
-        k_rz = przyklad['k_rzeczywiste']
-        zakres = [max(k_rz.min() / 3, K_MIN), k_rz.max() * 3]
-        if wariant == 'globalny':
-            k_pred, tytul = przyklad['k_globalna'], '(a) Model globalny'
-            ax.scatter(k_rz, k_pred, s=12, alpha=0.5, color='#1f77b4', edgecolors='none')
-        else:
-            k_pred, tytul = przyklad['k_hu'], '(b) Model HU (K-Means)'
-            for c in np.unique(przyklad['hu']):
-                m = przyklad['hu'] == c
-                ax.scatter(k_rz[m], k_pred[m], s=12, alpha=0.6, edgecolors='none',
-                           color=KOLORY_HU[(int(c) - 1) % len(KOLORY_HU)], label=f'HU {int(c)}')
-        ax.plot(zakres, zakres, color='#333333', lw=1.2, label='Linia zgodności 1:1')
-        ax.plot(zakres, [z * 10 for z in zakres], color='#999999', lw=0.9, ls='--')
-        ax.plot(zakres, [z / 10 for z in zakres], color='#999999', lw=0.9, ls='--')
-        ax.set_xscale('log')
-        ax.set_yscale('log')
-        ax.set_xlim(zakres)
-        ax.set_ylim(zakres)
-        ax.set_aspect('equal')
-        r2 = 1 - np.sum((np.log10(k_pred) - np.log10(k_rz))**2) / \
-            np.sum((np.log10(k_rz) - np.log10(k_rz).mean())**2)
-        rmse = np.sqrt(np.mean((np.log10(k_pred) - np.log10(k_rz))**2))
-        ax.text(0.04, 0.96, f"$R^2$ = {liczba_pl(r2, '.2f')}\nRMSE = {liczba_pl(rmse)}",
-                transform=ax.transAxes, va='top', fontsize=10,
-                bbox=dict(boxstyle='round', facecolor='white', alpha=0.85, edgecolor='#cccccc'))
-        ax.set_xlabel(f"Przepuszczalność zmierzona, {sym('k', 'pom')} [mD]", fontsize=11)
-        ax.set_ylabel(f"Przepuszczalność estymowana, {sym('k', 'est')} [mD]", fontsize=11)
-        ax.set_title(tytul, fontsize=12, loc='left')
-        ax.legend(fontsize=9, loc='lower right')
-        ax.grid(True, which='major', ls='--', color='#e0e0e0', alpha=0.7)
-
-    @staticmethod
-    def _rysuj_bledy_walidacji(ax, wynik):
-        """Rozkład błędu RMSE z kolejnych losowań próbki rdzeniowej."""
-        dane = [wynik['rmse_globalna_lista'], wynik['rmse_hu_lista']]
-        ax.boxplot(dane, widths=0.5, patch_artist=True, showfliers=False,
-                   boxprops=dict(facecolor='#dbe9f6', edgecolor='#1f77b4'),
-                   medianprops=dict(color='#d62728', lw=1.5))
-        for i, d in enumerate(dane, start=1):
-            ax.scatter(np.full(len(d), i) + np.linspace(-0.12, 0.12, len(d)), d,
-                       s=12, color='#333333', alpha=0.6, zorder=3)
-        ax.set_xticks([1, 2])
-        ax.set_xticklabels(['Model globalny', 'Model HU (K-Means)'], fontsize=10)
-        ax.set_ylabel('Błąd średniokwadratowy, RMSE (dla log $k$) [-]', fontsize=11)
-        ax.set_title(f"(c) Rozkład błędu w {wynik['powtorzenia']} losowaniach",
-                     fontsize=12, loc='left')
-        ax.grid(True, axis='y', ls='--', color='#e0e0e0', alpha=0.7)
-
-    @classmethod
-    def generuj_wykres_rozrzutu_walidacji(cls, wynik, wariant='hu'):
-        """
-        Osobny wykres (a) lub (b) walidacji krzyżowej: przepuszczalność
-        estymowana względem zmierzonej w komórkach testowych (pierwsze
-        losowanie). wariant: 'globalny' albo 'hu'.
-        """
-        _styl_wykresu()
-        fig, ax = plt.subplots(figsize=(6, 6), dpi=110)
-        cls._rysuj_rozrzut_walidacji(ax, wynik, wariant)
-        fig.tight_layout()
-        return formatuj_osie_pl(fig)
-
-    @classmethod
-    def generuj_wykres_bledu_walidacji(cls, wynik):
-        """Osobny wykres (c) walidacji krzyżowej: rozkład błędu w losowaniach."""
-        _styl_wykresu()
-        fig, ax = plt.subplots(figsize=(7, 4.5), dpi=110)
-        cls._rysuj_bledy_walidacji(ax, wynik)
-        fig.tight_layout()
-        return formatuj_osie_pl(fig)
-
-    @classmethod
-    def generuj_wykres_walidacji(cls, wynik):
-        """
-        Wszystkie trzy wykresy walidacji krzyżowej na jednym rysunku
-        (przydatne jako jeden rysunek w pracy):
-          (a), (b) przepuszczalność estymowana względem zmierzonej w komórkach
-              testowych (pierwsze losowanie) - im bliżej przekątnej 1:1, tym
-              lepsza estymacja; linie przerywane wyznaczają pas błędu jednego
-              rzędu wielkości,
-          (c) rozkład błędu RMSE ze wszystkich losowań - pokazuje, czy
-              przewaga jednej metody jest stała, czy przypadkowa.
-        """
-        _styl_wykresu()
-        fig, osie = plt.subplots(1, 3, figsize=(15, 4.8), dpi=110,
-                                 gridspec_kw={'width_ratios': [1, 1, 0.9]})
-        cls._rysuj_rozrzut_walidacji(osie[0], wynik, 'globalny')
-        cls._rysuj_rozrzut_walidacji(osie[1], wynik, 'hu')
-        cls._rysuj_bledy_walidacji(osie[2], wynik)
-        fig.tight_layout()
-        return formatuj_osie_pl(fig)
 
     # ------------------------------------------------------- lokalizacja odwiertów
     def znajdz_sweet_spots(self, liczba_odwiertow=1, promien_ochronny_komorki=3, h=1.0,
