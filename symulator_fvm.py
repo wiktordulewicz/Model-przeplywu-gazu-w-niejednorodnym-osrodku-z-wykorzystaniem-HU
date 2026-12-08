@@ -418,7 +418,7 @@ class SymulatorFVM:
                 'q końcowe [m3/d]': otw['q_last'],
                 'P_wf końcowe [bar]': otw['p_wf'],
                 'Tryb sterowania': otw['tryb'],
-                'Czas na półce [dni]': (sum(na_wydatku) / len(na_wydatku) * self.calkowity_czas_dni
+                'Praca z zadanym wydatkiem [dni]': (sum(na_wydatku) / len(na_wydatku) * self.calkowity_czas_dni
                                         if na_wydatku else 0.0),
                 'Produkcja [mln m3]': self.produkcja_odwiertow[nr] / 1e6,
             })

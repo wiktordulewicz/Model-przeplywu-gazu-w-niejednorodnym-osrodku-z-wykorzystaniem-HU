@@ -442,25 +442,21 @@ class ModelStatycznyZloza:
         """
         if tabela is None or tabela.empty:
             return {'k_sugerowane': 4, 'pewne': False,
-                    'zalecenie': 'Brak danych do oceny.'}
+                    'zalecenie': 'Brak danych do wyznaczenia zalecanej liczby jednostek.'}
 
         k_lokcia, _ = cls.lokiec_dystorsji(tabela)
         if k_lokcia is None:
             return {
                 'k_sugerowane': 4, 'pewne': False,
                 'zalecenie': (
-                    'Krzywa dystorsji nie ma wyraźnego załamania, więc metoda łokcia nie '
-                    'rozstrzyga podziału. Oznacza to, że jednostki zachodzą na siebie, '
-                    'a rozkład FZI jest w praktyce jednomodalny. Liczbę jednostek przyjmij '
-                    'z przesłanek geologicznych lub z podziału na elektrofacje, tak jak '
-                    'zrobili to Nooruddin i in. (2011).')}
+                    'Wykres nie wskazuje wyraźnie liczby jednostek. Przyjmij ją na '
+                    'podstawie wiedzy o budowie złoża.')}
 
         return {
             'k_sugerowane': k_lokcia, 'pewne': True,
             'zalecenie': (
-                f'Przyjmij {k_lokcia} jednostek hydraulicznych - w tym punkcie krzywa '
-                'dystorsji wyraźnie się załamuje, czyli dalsze dzielenie zbioru przestaje '
-                'istotnie poprawiać zwartość klastrów.')}
+                f'Zalecana liczba jednostek: **{k_lokcia}**. Ustaw ją suwakiem '
+                '„Liczba jednostek hydraulicznych”.')}
 
     def _cechy_do_klastrowania(self, m):
         _, _, fzi = oblicz_fzi(self.phi.ravel(), self.k_mD_surowe.ravel(), m)

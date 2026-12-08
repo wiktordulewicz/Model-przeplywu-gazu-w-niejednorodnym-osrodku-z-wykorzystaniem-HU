@@ -317,8 +317,10 @@ st.title("Model przepływu gazu w niejednorodnym złożu z wykorzystaniem HU")
 st.caption("Wiktor Dulewicz 2026")
 
 st.subheader("1. Model statyczny złoża")
-plik = st.file_uploader("Plik CSV z kolumnami Porowatość i Przepuszczalność "
-                        "(opcjonalnie I, J lub x, y)", type=['csv'])
+plik = st.file_uploader("Plik CSV z kolumnami Porowatosc i Przepuszczalnosc "
+                        "(opcjonalnie I i J albo x i y)", type=['csv'],
+                        help="Jeden wiersz to jeden blok złoża. Porowatość jako ułamek "
+                             "lub w procentach, przepuszczalność w mD.")
 
 
 class PlikPrzykladowy:
@@ -335,12 +337,11 @@ class PlikPrzykladowy:
 SCIEZKA_PRZYKLADU = Path(__file__).parent / "zloze_testowe.csv"
 if plik is None and SCIEZKA_PRZYKLADU.exists():
     if st.checkbox("Użyj przykładowego złoża testowego (30 × 30 bloków po 100 m)", value=True,
-                   help="Dane syntetyczne o statystykach złoża opisanego przez Ellabad i in. (2001). "
+                   help="Syntetyczne złoże testowe wykorzystane w pracy. "
                         "Wgranie własnego pliku zastępuje dane przykładowe."):
         plik = PlikPrzykladowy(SCIEZKA_PRZYKLADU)
 if plik is None:
-    st.info("Wczytaj plik ze złożem, aby odblokować parametry symulacji. "
-            )
+    st.info("Wczytaj plik CSV ze złożem, aby ustawić parametry symulacji.")
     st.stop()
 
 try:
@@ -362,41 +363,53 @@ k3.metric("Przepuszczalność", f"{zloze.k_mD_surowe.min():.1f} - {zloze.k_mD_su
 # ----------------------------------------------------------------- pasek boczny
 sb = st.sidebar
 sb.header("Parametry gazu i złoża")
-temp_zloza = sb.slider("Temperatura złoża [°C]", 20.0, 120.0, 60.0, 1.0)
-p_pocz = sb.slider("Ciśnienie początkowe [bar]", 50.0, 350.0, 170.0, 1.0)
-gamma_g = sb.slider("Gęstość względna gazu [-]", 0.55, 0.80, 0.58, 0.01)
-s_wc = sb.slider("Nasycenie wodą związaną S_wc [-]", 0.0, 0.5, 0.25, 0.01)
-h_zloza = sb.slider("Miąższość złoża h [m]", 1.0, 100.0, 15.0, 1.0)
-anizo = sb.slider("Anizotropia ky/kx [-]", 0.1, 1.0, 1.0, 0.1)
+temp_zloza = sb.slider("Temperatura złoża [°C]", 20.0, 120.0, 60.0, 1.0,
+                       help="Temperatura stała w całym okresie eksploatacji.")
+p_pocz = sb.slider("Ciśnienie początkowe [bar]", 50.0, 350.0, 170.0, 1.0,
+                   help="Ciśnienie w całym złożu przed uruchomieniem odwiertów.")
+gamma_g = sb.slider("Gęstość względna gazu [-]", 0.55, 0.80, 0.58, 0.01,
+                    help="Gęstość gazu względem powietrza. Na jej podstawie program "
+                         "oblicza właściwości gazu.")
+s_wc = sb.slider("Nasycenie wodą związaną S_wc [-]", 0.0, 0.5, 0.25, 0.01,
+                 help="Część objętości porów zajęta przez wodę, która nie przepływa.")
+h_zloza = sb.slider("Miąższość złoża h [m]", 1.0, 100.0, 15.0, 1.0,
+                    help="Miąższość jednakowa w całym złożu.")
+anizo = sb.slider("Anizotropia ky/kx [-]", 0.1, 1.0, 1.0, 0.1,
+                  help="Stosunek przepuszczalności w kierunku osi y do przepuszczalności "
+                       "w kierunku osi x. Wartość 1 oznacza złoże izotropowe.")
 
 sb.header("Parametry symulacji")
-czas_symulacji = sb.number_input("Czas eksploatacji [dni]", 1.0, 7300.0, 365.0, 1.0)
+czas_symulacji = sb.number_input("Czas eksploatacji [dni]", 1.0, 7300.0, 365.0, 1.0,
+                                  help="Okres eksploatacji objęty symulacją.")
 dt_dni = sb.slider("Krok czasowy dt [dni]", 0.1, 30.0, 1.0, 0.1,
-                   help="Schemat niejawny jest bezwarunkowo stabilny; krok wpływa tylko na dokładność.")
+                   help="Mniejszy krok daje dokładniejsze wyniki, ale wydłuża obliczenia. "
+                        "Zwykle wystarcza krok jednej doby.")
 liczba_krokow = max(1, int(round(czas_symulacji / dt_dni)))
 
 sb.markdown("---")
 sb.header("Jednostki hydrauliczne")
-uzyj_hu = sb.checkbox("Zastosuj korektę przepuszczalności (model HU)", value=True)
-liczba_hu = sb.slider("Liczba jednostek hydraulicznych", 1, 10, 4, 1)
+uzyj_hu = sb.checkbox("Zastosuj korektę przepuszczalności (model HU)", value=True,
+                      help="Po zaznaczeniu przepuszczalność każdego bloku jest obliczana "
+                           "z zależności k(φ) jego jednostki hydraulicznej. Bez zaznaczenia "
+                           "symulacja korzysta z przepuszczalności z pliku.")
+liczba_hu = sb.slider("Liczba jednostek hydraulicznych", 1, 10, 4, 1,
+                      help="Zalecaną liczbę jednostek pokazuje panel „Dobór liczby jednostek”.")
 
 with sb.expander("Dobór liczby jednostek"):
     tabela_k = kryteria_liczby_jednostek(zloze, plik.name, WYKLADNIK_M)
     zalecenie_k = zloze.zalecenie_liczby_jednostek(tabela_k)
-    (st.success if zalecenie_k['pewne'] else st.warning)(
-        f"**{zalecenie_k['k_sugerowane']} jednostek**  \n{zalecenie_k['zalecenie']}")
+    (st.success if zalecenie_k['pewne'] else st.warning)(zalecenie_k['zalecenie'])
     pokaz_rysunek(('lokiec', plik.name, WYKLADNIK_M),
                   lambda: zloze.generuj_wykres_lokcia(tabela_k), "Wykres metody łokcia")
     st.caption(
-        "Metoda łokcia: dystorsja, czyli średni kwadrat odległości punktów od środków "
-        "klastrów, względem liczby jednostek. Punkt załamania wykrywa algorytm Kneedle "
-        "(Satopää i in., 2011), liczony na logarytmie dystorsji z pominięciem k = 1. "
-        "Gdy krzywa nie ma wyraźnego załamania, dane nie są wyraźnie pogrupowane "
-        "i metoda nie rozstrzyga podziału.")
+        "Linia przerywana wskazuje zalecaną liczbę jednostek. Jeżeli jej brak, "
+        "dane nie dzielą się wyraźnie na jednostki.")
 
 sb.markdown("---")
 sb.header("Odwierty")
-tryb = sb.radio("Sposób rozmieszczenia", ["Ręczny", "Automatyczny (maksimum k·h)"])
+tryb = sb.radio("Sposób rozmieszczenia", ["Ręczny", "Automatyczny (maksimum k·h)"],
+                help="W trybie automatycznym program wybiera bloki o największym "
+                     "iloczynie k·h, zachowując minimalny odstęp między odwiertami.")
 liczba_odwiertow = sb.number_input("Liczba odwiertów", 1, 10, 1, 1)
 
 cfg = KonfiguracjaSymulacji(
@@ -409,30 +422,38 @@ cfg = KonfiguracjaSymulacji(
 przygotuj_zloze(zloze, cfg)
 
 lista_odwiertow = []
-sb.caption("Trybem głównym jest zadany wydatek, a minimalne ciśnienie denne stanowi "
-           "ograniczenie: dopóki złoże dostarcza zadany wydatek, odwiert pracuje na półce, "
-           "a gdy przestaje, sterowanie przechodzi samoczynnie na ciśnienie denne.")
+sb.caption("Odwiert wydobywa zadany wydatek, dopóki ciśnienie denne nie spadnie do "
+           "wartości minimalnej. Później wydatek maleje, a gdy spadnie poniżej progu "
+           "ekonomicznego, odwiert zostaje zamknięty.")
 
 
 def parametry_odwiertu(przedrostek, k_komorki=None):
     """Zbiera parametry jednego odwiertu; zwraca słownik bez współrzędnych."""
     if k_komorki is not None:
         st.caption(f"Pojemność przepływowa k·h = {k_komorki:.0f} mD·m")
-    ogranicz = st.checkbox("Ogranicz wydatek (półka produkcyjna)", value=True,
-                           key=f"{przedrostek}_ogr")
+    ogranicz = st.checkbox("Ogranicz wydatek do wartości zadanej", value=True,
+                           key=f"{przedrostek}_ogr",
+                           help="Bez ograniczenia odwiert od początku pracuje przy "
+                                "minimalnym ciśnieniu dennym.")
     q_max = None
     if ogranicz:
         q_max = st.number_input("Zadany wydatek [tys. m³/d]", 1.0, 500.0, 50.0, 1.0,
-                                key=f"{przedrostek}_q") * 1000.0
+                                key=f"{przedrostek}_q",
+                                help="Wydatek utrzymywany w fazie plateau.") * 1000.0
     q_min = st.number_input("Próg ekonomiczny [tys. m³/d]", 0.0, 500.0, 20.0, 1.0,
                             key=f"{przedrostek}_qmin",
                             help="Gdy wydatek spadnie poniżej tej wartości, odwiert zostaje "
                                  "zamknięty na stałe. Zero wyłącza warunek.") * 1000.0
     p_dna = st.slider("Minimalne ciśnienie denne P_wf [bar]", 10.0, 300.0, 50.0, 5.0,
-                      key=f"{przedrostek}_p")
-    skin = st.slider("Skin mechaniczny [-]", -5.0, 15.0, 0.0, 0.5, key=f"{przedrostek}_s")
-    d_turb = st.slider("Współczynnik Forchheimera D [d/tys. m³]", 0.0, 0.01, 0.0, 0.0005,
-                       format="%.4f", key=f"{przedrostek}_d")
+                      key=f"{przedrostek}_p",
+                      help="Najniższe dopuszczalne ciśnienie na dnie odwiertu.")
+    skin = st.slider("Skin mechaniczny [-]", -5.0, 15.0, 0.0, 0.5, key=f"{przedrostek}_s",
+                     help="Wartość dodatnia oznacza uszkodzenie strefy przyodwiertowej, "
+                          "ujemna - jej stymulację.")
+    d_turb = st.slider("Współczynnik przepływu nie-darcyjskiego D [d/tys. m³]", 0.0, 0.01,
+                       0.0, 0.0005, format="%.4f", key=f"{przedrostek}_d",
+                       help="Dodatkowe opory przepływu przy dużych wydatkach. "
+                            "Zero wyłącza ten efekt.")
     return {'p_dna': p_dna, 'skin': skin, 'D': d_turb, 'q_max': q_max, 'q_min': q_min}
 
 
@@ -445,7 +466,8 @@ if tryb == "Ręczny":
             parametry = parametry_odwiertu(f"r{nr}")
         lista_odwiertow.append({'nazwa': f"O-{nr + 1}", 'i': w_i, 'j': w_j, **parametry})
 else:
-    promien = sb.slider("Minimalny odstęp między odwiertami [komórki]", 1, 10, 4, 1)
+    promien = sb.slider("Minimalny odstęp między odwiertami [komórki]", 1, 10, 4, 1,
+                        help="Odstęp liczony w blokach siatki (jeden blok to 100 m).")
     znalezione = zloze.znajdz_sweet_spots(int(liczba_odwiertow), promien, h=cfg.h_m)
     for nr, opt in enumerate(znalezione):
         with sb.expander(f"Odwiert O-{nr + 1} (I={opt['i']}, J={opt['j']})", expanded=(nr == 0)):
@@ -512,8 +534,8 @@ m1.metric("Zasoby pierwotne (IGIP)", format_objetosci(bilans['igip']))
 m2.metric("Produkcja skumulowana", format_objetosci(bilans['gp']))
 m3.metric("Stopień sczerpania", f"{s.wspolczynnik_sczerpania():.2f} %")
 m4.metric("Błąd bilansu masy", f"{abs(bilans['blad_wzgledny']):.1e}",
-          help="Względna różnica między produkcją a ubytkiem zasobów wynikającym z pola "
-               "ciśnień. Wartości rzędu 1e-6 i mniejsze świadczą o poprawnym rozwiązaniu.")
+          help="Względna różnica między wydobyciem a ubytkiem gazu w złożu. "
+               "Wartość rzędu 1e-6 lub mniejsza oznacza poprawne obliczenia.")
 
 # Nawigacja po wynikach. Zwykłe zakładki (st.tabs) po każdym kliknięciu
 # przycisku, np. "Zapisz krzywą do porównania", wracały do pierwszej karty.
@@ -537,7 +559,8 @@ if zakladka == ZAKLADKI[0]:
             "Numer jednostki hydraulicznej (HU) [-]", cmap='tab10', dyskretne=True),
             "Mapa jednostek hydraulicznych", max_szerokosc=760)
     else:
-        st.info("Symulację wykonano na danych surowych, bez podziału na jednostki hydrauliczne.")
+        st.info("Symulację wykonano na przepuszczalności z pliku, bez podziału na "
+                "jednostki hydrauliczne.")
     kol1, kol2 = st.columns(2)
     with kol1:
         pokaz_rysunek(('mapa_phi', wid), lambda: zloze.generuj_mape(
@@ -720,17 +743,15 @@ if zakladka == ZAKLADKI[2]:
                if len(caly_czas_na_polce) == 1
                else f"Odwierty {nazwy} przez cały czas symulacji utrzymały")
         st.info(
-            f"{kto} zadany wydatek - "
-            f"złoże dostarcza więcej, niż od niego żądano, więc wykres jest płaski. "
+            f"{kto} zadany wydatek, dlatego wykres jest płaski. "
             f"Sczerpano dotąd {s.wspolczynnik_sczerpania():.1f} % zasobów. Aby zobaczyć "
-            f"koniec półki i spadek wydobycia, zwiększ zadany wydatek albo wydłuż czas "
-            f"eksploatacji.")
+            f"koniec fazy plateau i spadek wydobycia, zwiększ zadany wydatek albo wydłuż "
+            f"czas eksploatacji.")
 
     st.markdown("**Ciśnienie denne i tryb sterowania**")
     pokaz_rysunek(('cisnienie_denne', wid), rysuj_cisnienie_denne, "Wykres ciśnienia dennego")
-    st.caption("Dopóki ciśnienie denne jest wyższe od zadanego minimum, odwiert utrzymuje "
-               "półkę produkcyjną. Zejście do linii przerywanej oznacza przejście na "
-               "sterowanie ciśnieniem i początek spadku wydobycia.")
+    st.caption("Linia przerywana oznacza minimalne ciśnienie denne. Gdy ciśnienie denne "
+               "odwiertu spada do tej linii, kończy się faza plateau i wydatek zaczyna maleć.")
 
     st.dataframe(pd.DataFrame(s.diagnostyka_odwiertow()), use_container_width=True, hide_index=True)
 
@@ -756,9 +777,8 @@ if zakladka == ZAKLADKI[2]:
             blad = nrmse(obserwowane, s.historia_wydatku)
             kol1, kol2 = st.columns(2)
             kol1.metric("NRMSE", f"{blad * 100:.2f} %",
-                        help="Pierwiastek błędu średniokwadratowego odniesiony do rozpiętości "
-                             "danych pomiarowych. Miara odporniejsza niż R² dla krzywych "
-                             "o silnym trendzie.")
+                        help="Błąd dopasowania wyniku symulacji do danych historycznych. "
+                             "Im mniejsza wartość, tym lepsze dopasowanie.")
             kol2.metric("Średni błąd względny",
                         f"{np.mean(np.abs(np.array(s.historia_wydatku) - obserwowane) / np.maximum(obserwowane, 1e-9)) * 100:.2f} %")
             def rysuj_dopasowanie():
@@ -775,17 +795,15 @@ if zakladka == ZAKLADKI[2]:
 
             pokaz_rysunek(('historia', wid, plik_hist.name, plik_hist.size),
                           rysuj_dopasowanie, "Dopasowanie do historii produkcji")
-            st.caption("Ocena dopasowania należy do użytkownika: niski błąd nie dowodzi "
-                       "poprawności modelu, ponieważ różne zestawy parametrów mogą dawać "
-                       "podobne krzywe produkcji.")
+            st.caption("Mały błąd nie dowodzi poprawności modelu, ponieważ podobne krzywe "
+                       "wydobycia można uzyskać przy różnych parametrach.")
         else:
             st.error("Plik musi zawierać kolumny 'czas' oraz 'wydatek'.")
 
 if zakladka == ZAKLADKI[3]:
-    st.markdown("Wykres p/Z względem produkcji skumulowanej. Dla złoża zamkniętego "
-                "o napędzie ekspansyjnym zależność ta jest prostoliniowa, a jej "
-                "przecięcie z osią odciętych wskazuje zasoby pierwotne. Odchylenie od "
-                "prostej świadczyłoby o błędzie w bilansie masy modelu.")
+    st.markdown("Wykres przedstawia stosunek p/Z w funkcji wydobycia skumulowanego. "
+                "Przecięcie prostej z osią poziomą wskazuje zasoby gazu, które program "
+                "porównuje z zasobami obliczonymi metodą objętościową.")
     pokaz_rysunek(('pz', wid), rysuj_pz, "Wykres p/Z")
     igip_z_wykresu = -wspolczynniki[1] / wspolczynniki[0] * 1e6
     kol1, kol2 = st.columns(2)
